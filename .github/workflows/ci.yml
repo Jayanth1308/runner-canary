@@ -40,7 +40,8 @@ jobs:
       - name: Runner binary matches the pinned version
         run: |
           want=$(grep -oP '^ARG RUNNER_VERSION=\K.*' image/Dockerfile)
-          got=$(docker run --rm --entrypoint /home/runner/bin/Runner.Listener runner-canary:ci --version)
+          # The listener logs to stdout before printing the version, so keep only the last line.
+          got=$(docker run --rm --entrypoint /home/runner/bin/Runner.Listener runner-canary:ci --version | tail -n1)
           echo "pinned=$want runner=$got"
           test "$want" = "$got"
 

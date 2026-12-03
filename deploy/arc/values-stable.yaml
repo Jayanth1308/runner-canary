@@ -25,3 +25,9 @@ template:
         resources:
           requests: { cpu: "1", memory: 2Gi }
           limits: { memory: 4Gi }
+
+# The controller from `helm install arc --namespace arc-systems ...` (README). Naming it here
+# lets the chart bind the right service account without looking the controller up in a cluster.
+controllerServiceAccount:
+  namespace: arc-systems
+  name: arc-gha-rs-controller
