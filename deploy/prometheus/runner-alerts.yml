@@ -1,0 +1,43 @@
+# Alerts for the runner fleet.
+#  - gha_* metrics come from the actions-runner-controller listener (enable listenerMetrics in the
+#    controller chart). Metric and label names can change between ARC releases; check against yours.
+#  - runner_canary_* metrics come from `python -m canary evaluate --metrics-out` via the
+#    node_exporter textfile collector.
+groups:
+  - name: runners
+    rules:
+      - alert: RunnerJobStartupSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le, name) (rate(gha_job_startup_duration_seconds_bucket[30m]))) > 120
+        for: 30m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.name }}: p95 job startup above 2 minutes"
+          description: Jobs wait too long for a runner. Check scale-out limits, node capacity, and image pull time.
+
+      - alert: RunnerScaleSetAtMax
+        expr: gha_desired_runners >= gha_max_runners and gha_max_runners > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.name }} has wanted its maximum runner count for 15 minutes"
+          description: Jobs are queueing behind maxRunners. Raise it or find what is holding runners.
+
+      - alert: RunnerCanaryRollback
+        expr: runner_canary_decision{action="rollback"} == 1
+        labels:
+          severity: ticket
+        annotations:
+          summary: The canary runner image failed a gate
+          description: A rollback PR has been opened. Read the decision artifact on the canary-evaluate run.
+
+      - alert: RunnerCanaryStuck
+        expr: runner_canary_decision{action="hold"} == 1
+        for: 3d
+        labels:
+          severity: ticket
+        annotations:
+          summary: The canary has not reached a decision in 3 days
+          description: Not enough jobs are running on runner-canary. Move more workflows to it or lower min_jobs.

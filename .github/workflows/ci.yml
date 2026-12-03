@@ -2,23 +2,57 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  canary:
+  controller:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Canary
-        working-directory: runner
-        run: python -m unittest test_lifecycle.py
+          cache: pip
+      - run: pip install -r requirements.txt ruff
+      - run: ruff check . && ruff format --check .
+      - name: Unit tests (policy, job classification, decisions, set-image)
+        run: python -m unittest discover -s tests -t . -v
+      - name: Decision on each fixture
+        run: |
+          for f in tests/fixtures/*.json; do
+            echo "::group::$f"; python -m canary evaluate --jobs "$f" || true; echo "::endgroup::"
+          done
 
-  promote:
-    needs: canary
+  image:
     runs-on: ubuntu-latest
     steps:
-      - name: Wider rollout
-        run: echo "canary passed, image is the default"
+      - uses: actions/checkout@v4
+      - name: Lint Dockerfile
+        run: docker run --rm -i hadolint/hadolint:v2.12.0 hadolint --ignore DL3008 - < image/Dockerfile
+      - name: Lint entrypoint
+        run: shellcheck image/entrypoint.sh
+      - name: Build
+        run: docker build -t runner-canary:ci image/
+      - name: Runner binary matches the pinned version
+        run: |
+          want=$(grep -oP '^ARG RUNNER_VERSION=\K.*' image/Dockerfile)
+          # The listener writes its own log lines to stdout around the version, so pick the bare x.y.z line.
+          got=$(docker run --rm --entrypoint /home/runner/bin/Runner.Listener runner-canary:ci --version | grep -xE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+          echo "pinned=$want runner=$got"
+          test "$want" = "$got"
+
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Render both scale sets
+        run: |
+          for pool in stable canary; do
+            helm template "runner-$pool" oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+              --version 0.12.1 -n arc-runners -f "deploy/arc/values-$pool.yaml" > /dev/null
+          done
