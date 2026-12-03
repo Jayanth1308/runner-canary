@@ -1,0 +1,29 @@
+# Rollout policy for ephemeral runner images.
+#
+# A new image goes to the canary scale set first. It becomes the stable image only
+# after the canary has run enough real jobs, for long enough, without doing worse
+# than stable on the things a runner image controls.
+#
+# Evaluate:  python -m canary evaluate --policy rollout.yaml --repo OWNER/REPO
+
+stable:
+  scale_set: runner-stable
+  image: ghcr.io/jayanth1308/actions-runner:2.338.1-1
+
+canary:
+  scale_set: runner-canary
+  image: ghcr.io/jayanth1308/actions-runner:2.338.2-1
+
+gates:
+  # Not enough evidence yet: hold, do not promote.
+  min_jobs: 30
+  min_bake: 6h
+
+  # Jobs lost to the runner itself (shutdown signal, lost communication, startup failure).
+  # Test failures are the code's business and are not counted.
+  max_runner_lost_rate: 0.02
+  max_runner_lost_rate_vs_stable: 0.01   # canary may be at most 1 point worse than stable
+
+  # Time from job queued to job started on a runner.
+  max_startup_p95_seconds: 120
+  max_startup_p95_vs_stable: 1.5          # canary p95 at most 1.5x stable's

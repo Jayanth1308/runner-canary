@@ -1,0 +1,64 @@
+# Every 2 hours: read real job history and decide promote / hold / rollback.
+# Promote and rollback each open a PR; GitOps (Argo CD or Flux) applies deploy/arc after merge.
+name: canary-evaluate
+
+on:
+  schedule:
+    - cron: "15 */2 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  checks: read
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      # Repos whose jobs run on the two scale sets. Defaults to this one.
+      JOB_REPO: ${{ vars.CANARY_JOB_REPO || github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+
+      - name: Evaluate
+        id: canary
+        run: python -m canary evaluate --repo "$JOB_REPO" --hours 24 --metrics-out canary.prom | tee decision.json || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: canary-decision
+          path: |
+            decision.json
+            canary.prom
+
+      - name: Promote
+        if: steps.canary.outputs.action == 'promote'
+        run: |
+          image="${{ steps.canary.outputs.image }}"
+          if grep -q "image: $image" deploy/arc/values-stable.yaml; then echo "already stable"; exit 0; fi
+          python -m canary set-image stable "$image"
+          branch="promote/${image##*:}"
+          git switch -c "$branch"
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -am "Promote runner image ${image##*:} to stable"
+          git push -u origin "$branch"
+          gh pr create --title "Promote runner image ${image##*:} to stable" --body-file <(printf 'Canary passed every gate.\n\n```json\n%s\n```\n' "$(cat decision.json)")
+
+      - name: Roll back
+        if: steps.canary.outputs.action == 'rollback'
+        run: |
+          stable=$(grep -oP '^\s*image:\s*\K\S+' deploy/arc/values-stable.yaml)
+          python -m canary set-image canary "$stable"
+          branch="rollback/${{ github.run_id }}"
+          git switch -c "$branch"
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -am "Roll canary back to the stable runner image"
+          git push -u origin "$branch"
+          gh pr create --title "Roll canary back to $stable" --body-file <(printf 'A canary gate failed.\n\n```json\n%s\n```\n' "$(cat decision.json)")

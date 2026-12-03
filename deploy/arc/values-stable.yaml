@@ -1,0 +1,27 @@
+# Helm values for the `gha-runner-scale-set` chart (actions-runner-controller).
+#   helm upgrade --install runner-stable \
+#     oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set \
+#     -n arc-runners -f deploy/arc/values-stable.yaml
+#
+# Workflows choose this pool with `runs-on: runner-stable`.
+# The image line is updated by `python -m canary set-image stable <image>`; do not edit it by hand.
+githubConfigUrl: https://github.com/YOUR_ORG
+githubConfigSecret: arc-github-app   # GitHub App credentials, created out of band
+
+runnerScaleSetName: runner-stable
+minRunners: 2
+maxRunners: 40
+
+template:
+  metadata:
+    labels:
+      pool: stable
+  spec:
+    terminationGracePeriodSeconds: 3600   # let a running job finish on scale-down
+    containers:
+      - name: runner
+        image: ghcr.io/jayanth1308/actions-runner:2.338.1-1
+        command: ["/home/runner/run.sh"]
+        resources:
+          requests: { cpu: "1", memory: 2Gi }
+          limits: { memory: 4Gi }

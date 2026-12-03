@@ -1,0 +1,58 @@
+# Weekly: if actions/runner has a newer release than the pinned one, build the image
+# and open a PR that puts it on the canary scale set only.
+name: runner-image
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+  pull-requests: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/actions-runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+
+      - name: Compare with the latest runner release
+        id: version
+        run: |
+          latest=$(gh api repos/actions/runner/releases/latest --jq .tag_name | sed 's/^v//')
+          pinned=$(grep -oP '^ARG RUNNER_VERSION=\K.*' image/Dockerfile)
+          echo "latest=$latest pinned=$pinned"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          if [ "$latest" = "$pinned" ]; then echo "changed=false" >> "$GITHUB_OUTPUT"; else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Build and push
+        if: steps.version.outputs.changed == 'true'
+        run: |
+          tag="${{ steps.version.outputs.latest }}-${{ github.run_number }}"
+          sed -i "s/^ARG RUNNER_VERSION=.*/ARG RUNNER_VERSION=${{ steps.version.outputs.latest }}/" image/Dockerfile
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker build -t "$IMAGE:$tag" image/
+          docker push "$IMAGE:$tag"
+          python -m canary set-image canary "$IMAGE:$tag"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Open the canary PR
+        if: steps.version.outputs.changed == 'true'
+        run: |
+          branch="canary/runner-$TAG"
+          git switch -c "$branch"
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
+            commit -am "Canary runner image $TAG"
+          git push -u origin "$branch"
+          gh pr create --title "Canary runner image $TAG" \
+            --body "Moves the **canary** scale set to \`$IMAGE:$TAG\`. Stable is unchanged. The canary-evaluate workflow decides promotion after the bake." \
+            --label runner-canary
